@@ -1251,6 +1251,12 @@ dmx.Actions({
                     // Assign the new FileList back to this.files
                     this.files = dataTransfer.files;
 
+                    const readable = await this._readableFiles(Array.from(this.files));
+                    if (readable.length < this.files.length) {
+                        this.files = readable;
+                        this._showError("Some files were changed or deleted after you added them. Please add them again.");
+                    }
+
                     this._filesData = await Promise.all(
                         Array.from(this.files).map(async (file) => {
                             const dataUrl = await new Promise(resolve => {
@@ -1344,6 +1350,13 @@ dmx.Actions({
             // console.log("Requesting update for property:", t, b);
         },
 
+        // A file edited or deleted after it was picked can no longer be read
+        _readableFiles: async function (files) {
+            const ok = await Promise.all(files.map(file =>
+                (file.size ? file.slice(0, 1) : file).arrayBuffer().then(() => true, () => false)));
+            return files.filter((_, i) => ok[i]);
+        },
+
         _updateFilesList() {
 
             try {
@@ -1387,12 +1400,12 @@ dmx.Actions({
                 this.input = null
         },
 
-        validate: function (files, context) {
+        validate: function (files, context, notices = []) {
             // This function validates multiple files and returns true or false
 
             return new Promise((resolve, reject) => {
                 const valElement = document.getElementById(`${context.props.id}-val-msg`);
-                let validationMessages = [];
+                let validationMessages = [...notices];
                 const fileSizeLimit = context.props.file_size_limit;
                 const totalSizeLimit = context.props.total_size_limit; // Get total size limit
                 const totalFilesLimit = context.props.total_files_limit; // Get total files limit
@@ -1758,8 +1771,9 @@ dmx.Actions({
                         validFiles.push(file);
                     }
 
-                    // If no valid files after initial checks, return false
-                    if (validFiles.length === 0 || validationMessages.length > 0) {
+                    // Rejected files are left out. If no valid file remains, nothing is attached,
+                    // so show the messages but do not set lastError, which would block the form.
+                    if (validFiles.length === 0) {
                         context.set({
                             data: null,
                             state: {
@@ -1775,14 +1789,11 @@ dmx.Actions({
                             },
                             lastError: {
                                 status: 0,
-                                message: validationMessages.join('\n\n'),
+                                message: "",
                                 response: null
                             }
                         });
 
-                        if (validFiles.length > 0) {
-                            context.files = validFiles;
-                        }
                         // Update validation messages
                         updateValidationMessage(validationMessages);
                         return resolve(false);
@@ -1842,8 +1853,8 @@ dmx.Actions({
                             i++; // Move to next file only if valid or non-CSV
                         }
 
-                        // If no valid files after initial checks, return false
-                        if (validFiles.length === 0 || validationMessages.length > 0) {
+                        // Rejected files are left out. Fail only if no valid file remains.
+                        if (validFiles.length === 0) {
                             context.set({
                                 data: null,
                                 state: {
@@ -1859,20 +1870,19 @@ dmx.Actions({
                                 },
                                 lastError: {
                                     status: 0,
-                                    message: validationMessages.join('\n\n'),
+                                    message: "",
                                     response: null
                                 }
                             });
 
-                            if (validFiles.length > 0) {
-                                context.files = validFiles;
-                            }
                             // Update validation messages
                             updateValidationMessage(validationMessages);
                             return resolve(false);
                         }
 
-                        updateValidationMessage([]);
+                        context.files = validFiles;
+                        // Keep the messages for rejected files visible
+                        updateValidationMessage(validationMessages);
                         return resolve(true);
                     }
 
@@ -2005,8 +2015,8 @@ dmx.Actions({
 
                         }
 
-                        // If no valid files after initial checks, return false
-                        if (xhrValidFiles.length === 0 || validationMessages.length > 0) {
+                        // Rejected files are left out. Fail only if no valid file remains.
+                        if (xhrValidFiles.length === 0) {
                             context.set({
                                 data: null,
                                 state: {
@@ -2022,7 +2032,7 @@ dmx.Actions({
                                 },
                                 lastError: {
                                     status: 0,
-                                    message: validationMessages.join('\n\n'),
+                                    message: "",
                                     response: null
                                 }
                             });
@@ -2035,7 +2045,8 @@ dmx.Actions({
                             return resolve(false);
                         }
 
-                        updateValidationMessage([]);
+                        // Keep the messages for rejected files visible
+                        updateValidationMessage(validationMessages);
                         resolve(true);
                     };
 
@@ -2070,7 +2081,13 @@ dmx.Actions({
                 }
             });
 
-            const isValid = await this.validate(fileList, this);
+            const readable = await this._readableFiles(fileList);
+            // No message when a newer copy with the same name takes the old one's place
+            const notices = fileList
+                .filter(file => !readable.includes(file) && !readable.some(other => other.name === file.name))
+                .map(file => `File ${file.name} was changed or deleted after you added it. Please add it again.`);
+
+            const isValid = await this.validate(readable, this, notices);
 
 
             if (!isValid) {
@@ -2198,7 +2215,11 @@ dmx.Actions({
         },
 
         changeHandler(t) {
-            this.updateFiles(t.target.files);
+            const files = Array.from(t.target.files);
+            // The component keeps its own file list. Clear the input so that the form
+            // validator does not block submit because of a rejected file.
+            this.input.value = "";
+            this.updateFiles(files);
         },
 
         _uploadFiles() {
